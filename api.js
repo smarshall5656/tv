@@ -24,7 +24,7 @@ function makeStore(name, defaults) {
 }
 
 const settings = makeStore('settings', { torrentio: '', relay: '' });
-const state = makeStore('state', { taste: {}, likes: {}, watched: {} });
+const state = makeStore('state', { taste: {}, likes: {}, watched: {}, watchlist: [] });
 
 // "https://torrentio.strem.fun/torbox=…/manifest.json" (or stremio://…, or …/configure) → its base URL.
 const TORRENTIO = /^(?:https|stremio):\/\/torrentio\.strem\.fun\/(.*?)\/?(?:manifest\.json|configure)?\/?$/i;
@@ -165,6 +165,8 @@ const api = {
       .sort((a, b) => b.at - a.at)
       .slice(0, 20)
       .map((w) => ({ ...w.item, videoId: w.videoId, videoName: w.videoName }));
+    const saved = state.get('watchlist') || [];
+    if (saved.length) home.rows.unshift({ id: 'watchlist', title: 'Your Watchlist', items: saved.slice(0, 20) });
     if (recent.length) home.rows.unshift({ id: 'continue', title: 'Recently Watched', items: recent });
     return home;
   },
@@ -224,6 +226,24 @@ const api = {
   getMeta: (type, id) => Cinemeta.meta(type, id),
   listStreams,
   probeStream,
+
+  // Watchlist: titles saved to watch later, newest first (kept in this browser).
+  getWatchlist: async () => state.get('watchlist') || [],
+  onWatchlist: async (id) => (state.get('watchlist') || []).some((e) => e.id === id),
+  async toggleWatchlist(item) {
+    const list = state.get('watchlist') || [];
+    if (list.some((e) => e.id === item.id)) {
+      state.set({ watchlist: list.filter((e) => e.id !== item.id) });
+      return false;
+    }
+    if (!item || !item.id || !item.type) return false;
+    state.set({ watchlist: [{ ...item, addedAt: Date.now() }, ...list] });
+    return true;
+  },
+  async removeFromWatchlist(id) {
+    state.set({ watchlist: (state.get('watchlist') || []).filter((e) => e.id !== id) });
+    return state.get('watchlist');
+  },
 
   // Remembers what was sent to VLC so it shows under Recently Watched.
   async markWatched(item, videoId, videoName) {

@@ -37,6 +37,9 @@ const ICON = {
   fullscreen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
   exitFullscreen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 3h7v7h-2V6.4l-9.3 9.3-1.4-1.4L17.6 5H14zM5 5h6v2H5v12h12v-6h2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>',
 };
 const iconEl = (name) => h('span', { html: ICON[name], style: 'display:inline-flex' });
@@ -128,6 +131,7 @@ function route() {
   if (page === 'audio') return renderAudio(type);
   if (page === 'album') return renderAlbum(decodeURIComponent(type));
   if (page === 'settings') return renderSettings();
+  if (page === 'watchlist') return renderWatchlist();
   if (page === 'title') return renderDetails(type, decodeURIComponent(id));
   return renderHome();
 }
@@ -277,17 +281,39 @@ async function renderDetails(type, rawId) {
   const [id, query] = rawId.split('?');
   const wanted = new URLSearchParams(query || '').get('v');
   view.replaceChildren(backButton(), h('div', { class: 'page' }, h('div', { class: 'spinner' })));
+  const page = await buildTitle(type, id, wanted, () => stale(rid));
+  if (page) view.replaceChildren(backButton(), page);
+}
+
+// The title page body: info, like and watchlist buttons, episodes and streams.
+// Used full-page and, with compact, inside the watchlist page. Returns null once isStale() is true.
+async function buildTitle(type, id, wanted, isStale, { compact = false, onWatchlistChange } = {}) {
   let meta;
   try {
     meta = await api.getMeta(type, id);
   } catch (err) {
-    if (stale(rid)) return;
-    view.replaceChildren(backButton(), h('div', { class: 'page' }, h('h1', {}, 'Can’t open this title'), h('p', { class: 'empty' }, err.message)));
-    return;
+    if (isStale()) return null;
+    return h('div', { class: compact ? '' : 'page' }, h('h1', {}, 'Can’t open this title'), h('p', { class: 'empty' }, err.message));
   }
   meta.type = meta.type || type;
   let like = await api.getLike(meta.id);
-  if (stale(rid)) return;
+  let saved = await api.onWatchlist(meta.id);
+  if (isStale()) return null;
+
+  const wlBtn = h('button', {});
+  const paintSaved = () => {
+    wlBtn.className = `btn small${saved ? ' saved' : ' primary'}`;
+    wlBtn.replaceChildren(iconEl(saved ? 'check' : 'plus'), saved ? 'On your watchlist' : 'Add to watchlist');
+    wlBtn.title = saved ? 'Remove from your watchlist' : 'Save to watch later';
+  };
+  wlBtn.onclick = async () => {
+    saved = await api.toggleWatchlist(slimItem(meta));
+    paintSaved();
+    homeCache = null;
+    toast(saved ? `Added ${meta.name} to your watchlist.` : `Removed ${meta.name} from your watchlist.`);
+    if (onWatchlistChange) onWatchlistChange(saved, meta);
+  };
+  paintSaved();
 
   const upBtn = h('button', { class: 'icon-btn', title: 'More like this', 'aria-label': 'More like this', html: ICON.up });
   const downBtn = h('button', { class: 'icon-btn', title: 'Less like this', 'aria-label': 'Less like this', html: ICON.down });
@@ -304,13 +330,12 @@ async function renderDetails(type, rawId) {
     h('p', { class: 'desc' }, meta.description),
     meta.cast && meta.cast.length ? h('div', { class: 'cast' }, `Starring ${meta.cast.slice(0, 4).join(', ')}`) : null,
     h('div', { class: 'actions' },
-      upBtn, downBtn,
+      wlBtn, upBtn, downBtn,
       trailer ? h('button', { class: 'btn ghost small', onclick: () => window.open(`https://www.youtube.com/watch?v=${trailer.ytId}`) }, iconEl('ext'), 'Watch trailer') : null));
 
   const page = h('div', {},
-    meta.background ? h('div', { class: 'details-bg', style: `background-image:url("${meta.background.replace('/medium/', '/large/')}")` }) : null,
-    h('div', { class: 'details' }, posterImg(meta.poster, meta.name), info));
-  view.replaceChildren(backButton(), page);
+    !compact && meta.background ? h('div', { class: 'details-bg', style: `background-image:url("${meta.background.replace('/medium/', '/large/')}")` }) : null,
+    h('div', { class: `details${compact ? ' compact' : ''}` }, posterImg(meta.poster, meta.name), info));
 
   if (meta.type === 'series') {
     const videos = (meta.videos || []).filter((v) => Number(v.season) > 0);
@@ -345,7 +370,86 @@ async function renderDetails(type, rawId) {
     info.append(streamsPanel);
     loadStreams(streamsPanel, meta, meta.id, null, wanted === 'autoplay');
   }
+  return page;
 }
+
+// ---------- watchlist ----------
+// Saved titles on the left; the selected one's details, episodes and streams on the right.
+const watchView = { id: null, filter: 'all' }; // kept so coming back shows the same title
+async function renderWatchlist() {
+  const rid = renderId;
+  view.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Watchlist'), h('div', { class: 'spinner' })));
+  let list = await api.getWatchlist();
+  if (stale(rid)) return;
+
+  if (!list.length) {
+    view.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Watchlist'),
+      h('p', { class: 'empty' }, 'Nothing saved yet. Open any movie or show and press “Add to watchlist” to keep it here for later.'),
+      h('a', { class: 'btn primary', href: '#/search' }, 'Find something')));
+    return;
+  }
+
+  const listEl = h('div', { class: 'watch-items' });
+  const pane = h('section', { class: 'watch-pane' });
+  const count = h('span', { class: 'watch-count' });
+  let paneSeq = 0;
+
+  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Show' }, [['all', 'All'], ['movie', 'Movies'], ['series', 'Shows']].map(([key, label]) =>
+    h('button', { role: 'tab', 'data-key': key, onclick: () => { watchView.filter = key; paintList(); } }, label)));
+
+  const shown = () => list.filter((e) => watchView.filter === 'all' || e.type === watchView.filter);
+
+  const removeItem = async (item) => {
+    list = await api.removeFromWatchlist(item.id);
+    homeCache = null;
+    toast(`Removed ${item.name} from your watchlist.`);
+    if (!list.length) return renderWatchlist();
+    if (watchView.id === item.id) watchView.id = null;
+    paintList();
+  };
+
+  const select = async (item) => {
+    watchView.id = item.id;
+    listEl.querySelectorAll('.watch-item').forEach((el) => el.classList.toggle('on', el.dataset.id === item.id));
+    const mine = ++paneSeq;
+    pane.replaceChildren(h('div', { class: 'spinner' }));
+    const body = await buildTitle(item.type, item.id, null, () => stale(rid) || mine !== paneSeq, {
+      compact: true,
+      // The title's own watchlist button: keep the list beside it in step.
+      onWatchlistChange: (on, meta) => {
+        list = on ? [{ ...slimItem(meta), addedAt: Date.now() }, ...list.filter((e) => e.id !== meta.id)] : list.filter((e) => e.id !== meta.id);
+        paintList(false);
+      },
+    });
+    if (body) pane.replaceChildren(body);
+  };
+
+  const paintList = (reselect = true) => {
+    tabs.querySelectorAll('button').forEach((b) => { const on = b.dataset.key === watchView.filter; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    const items = shown();
+    count.textContent = `${list.length} saved`;
+    listEl.replaceChildren(...(items.length ? items.map((item) =>
+      h('div', { class: `watch-item${item.id === watchView.id ? ' on' : ''}`, 'data-id': item.id },
+        h('button', { class: 'watch-open', onclick: () => select(item) },
+          posterImg(item.poster, item.name, 'thumb'),
+          h('div', { class: 'watch-text' },
+            h('b', {}, item.name),
+            h('span', {}, [item.releaseInfo, item.type === 'series' ? 'Show' : 'Movie'].filter(Boolean).join(' · ')))),
+        h('button', { class: 'watch-remove', title: `Remove ${item.name}`, 'aria-label': `Remove ${item.name} from watchlist`, html: ICON.close, onclick: () => removeItem(item) })))
+      : [h('p', { class: 'note' }, watchView.filter === 'movie' ? 'No movies saved.' : 'No shows saved.')]));
+    if (!reselect) return;
+    const current = items.find((e) => e.id === watchView.id) || items[0];
+    if (current) select(current);
+    else pane.replaceChildren(h('p', { class: 'note' }, 'Pick a title to see its streams.'));
+  };
+
+  view.replaceChildren(h('div', { class: 'page watch-page' },
+    h('div', { class: 'watch-head' }, h('h1', {}, 'Watchlist'), count, tabs),
+    h('div', { class: 'watch-layout' }, h('aside', { class: 'watch-list' }, listEl), pane)));
+  paintList();
+  restoreScreen();
+}
+
 
 async function loadStreams(panel, meta, videoId, videoName, autoplay = false) {
   const heading = h('h3', {}, videoName ? `Streams for ${videoName}` : 'Streams');
