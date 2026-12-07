@@ -122,7 +122,7 @@ async function listStreams(type, id) {
     };
   });
   const rank = { '1080p': 4, '720p': 3, '4K': 2, '480p': 1, '': 0 };
-  streams.sort((a, b) => b.cached - a.cached || (PLAYS_IN_VLC ? 0 : (a.theater * 2 + a.foreign) - (b.theater * 2 + b.foreign)) || b.friendly - a.friendly || rank[b.quality] - rank[a.quality] || (b.seeders || 0) - (a.seeders || 0));
+  streams.sort((a, b) => b.cached - a.cached || ((a.theater * 2 + a.foreign) - (b.theater * 2 + b.foreign)) || b.friendly - a.friendly || rank[b.quality] - rank[a.quality] || (b.seeders || 0) - (a.seeders || 0));
   return { streams, errors: [], hasSources: true };
 }
 

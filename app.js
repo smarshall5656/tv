@@ -467,14 +467,14 @@ async function loadStreams(panel, meta, videoId, videoName, autoplay = false) {
   const ready = streams.filter((s) => s.cached);
   const later = streams.filter((s) => !s.cached);
   const row = (s) => h('button', { class: 'stream', title: s.title, onclick: () => play(meta, videoId, videoName, s, s.cached ? ready : []) },
-    h('span', { class: `q${s.theater && DEVICE !== 'ios' ? ' cam' : ''}` }, s.theater && DEVICE !== 'ios' ? 'CAM' : s.quality || 'SD'),
+    h('span', { class: `q${s.theater ? ' cam' : ''}` }, s.theater ? 'CAM' : s.quality || 'SD'),
     h('div', { style: 'min-width:0' },
       h('div', { class: 't' }, s.title),
       h('div', { class: 'm' }, [s.source, s.size, s.seeders != null ? `${s.seeders} seeders` : null].filter(Boolean).join('  ·  '))),
-    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (DEVICE === 'ios' ? (s.friendly > 0 ? 'Ready · best for iPad' : 'Ready') : s.theater ? 'Ready · filmed in a cinema' : s.foreign ? 'Ready · not in English' : s.friendly > 0 ? 'Ready · easy to play' : 'Ready') : 'Needs download'));
+    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (s.theater ? 'Ready · filmed in a cinema' : s.foreign ? 'Ready · not in English' : s.friendly > 0 ? (DEVICE === 'ios' ? 'Ready · best for iPad' : 'Ready · easy to play') : 'Ready') : 'Needs download'));
   if (ready.length) {
     // No proper English copy yet (usually because it's still in theaters): say so up front.
-    if (DEVICE !== 'ios' && ready.some((s) => s.theater) && !ready.some((s) => !s.theater && !s.foreign)) {
+    if (ready.some((s) => s.theater) && !ready.some((s) => !s.theater && !s.foreign)) {
       body.push(h('p', { class: 'note warn' }, ready.every((s) => s.theater)
         ? 'Every copy of this one was filmed with a camera in a cinema, so the picture and sound will be poor (it’s probably still in theaters). A proper copy usually turns up once it’s out to rent or stream.'
         : 'There’s no proper English copy of this one yet: the copies are either filmed with a camera in a cinema (poor picture and sound) or dubbed into another language. It’s probably still in theaters; a proper copy usually turns up once it’s out to rent or stream.'));
@@ -503,9 +503,9 @@ const ON_MAC = /Mac/.test(navigator.platform);
 // in but not via vlc://). Android's VLC opens through an intent link. Computers have no link that opens
 // VLC, so there the link is copied and pasted into VLC.
 const playLinks = {
-  vlc: (url) => `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}`,
+  vlc: (url, sub) => `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
   infuse: (url) => `infuse://x-callback-url/play?url=${encodeURIComponent(url)}`,
-  android: (url) => `intent:${url.replace(/^https?:/, '')}#Intent;scheme=https;package=org.videolan.vlc;type=video/*;end`,
+  android: (url, sub) => `intent:${url.replace(/^https?:/, '')}#Intent;scheme=https;package=org.videolan.vlc;type=video/*;${sub ? `S.subtitles_location=${encodeURIComponent(sub)};` : ''}end`,
 };
 const GET_VLC = {
   ios: { href: 'https://apps.apple.com/app/vlc-media-player/id650377962', label: 'Get VLC on the App Store' },
@@ -601,19 +601,57 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { 
     onclick: () => { remember(); close(); watchHere(meta, videoId, videoName, stream, ready); },
   }, iconEl('play'), DEVICE === 'ios' ? 'Play here in the browser' : 'Play here');
   let actions;
+  let vlcLink = null;
   if (DEVICE === 'ios') {
-    actions = [
-      h('a', { class: 'btn primary big', href: playLinks.vlc(stream.url), onclick: remember }, iconEl('play'), 'Play in VLC'),
-      h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse')];
+    vlcLink = h('a', { class: 'btn primary big', href: playLinks.vlc(stream.url), onclick: remember }, iconEl('play'), 'Play in VLC');
+    actions = [vlcLink, h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse')];
   } else if (DEVICE === 'android') {
-    actions = [playHere, h('a', { class: 'btn big', href: playLinks.android(stream.url), onclick: remember }, 'Play in VLC')];
+    vlcLink = h('a', { class: 'btn big', href: playLinks.android(stream.url), onclick: remember }, 'Play in VLC');
+    actions = [playHere, vlcLink];
   } else {
     // A computer's VLC has no link that opens it, so hand it a small playlist file to open instead.
     actions = [playHere, h('button', { class: 'btn big', onclick: () => { remember(); saveVlcFile(title, stream.url); vlcHelp.hidden = false; } }, 'Open in VLC')];
   }
+  const subToggle = h('input', { type: 'checkbox' });
+  subToggle.checked = Subtitles.pref();
+  const subNote = h('span', { class: 'note' });
+  let subUrl = null;
+  const saveSubsBtn = h('button', { class: 'btn small', hidden: true }, 'Save the subtitles file');
+  const updateSubs = async () => {
+    subUrl = null;
+    if (vlcLink) vlcLink.href = DEVICE === 'ios' ? playLinks.vlc(stream.url) : playLinks.android(stream.url);
+    saveSubsBtn.hidden = true;
+    if (!subToggle.checked) { subNote.textContent = ''; return; }
+    subNote.textContent = 'Finding English subtitles…';
+    const best = await Subtitles.best(meta.type, videoId, stream.title);
+    if (mine !== playSeq || !subToggle.checked) return;
+    subUrl = best ? best.url : null;
+    if (vlcLink && subUrl) vlcLink.href = DEVICE === 'ios' ? playLinks.vlc(stream.url, subUrl) : playLinks.android(stream.url, subUrl);
+    saveSubsBtn.hidden = !subUrl;
+    subNote.textContent = !best ? 'No English subtitles found for this one.'
+      : DEVICE === 'ios' ? 'They’ll show in VLC. (Infuse can find subtitles itself.)'
+      : 'They’ll show when you play it here. You can switch them in the player.';
+  };
+  subToggle.addEventListener('change', () => { Subtitles.setPref(subToggle.checked); updateSubs(); });
+  updateSubs();
+  saveSubsBtn.onclick = async () => {
+    try {
+      const text = await Subtitles.download(subUrl);
+      const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/x-subrip' })), download: vlcFileName(title).replace(/\.xspf$/, '.en.srt') });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      saveSubsBtn.textContent = 'Saved. Drag it onto the VLC window.';
+    } catch (err) {
+      saveSubsBtn.textContent = err.message;
+    }
+  };
+  const subsRow = h('label', { class: 'subs-switch' }, subToggle, 'English subtitles', subNote);
+
   const vlcHelp = h('div', { class: 'vlc-help', hidden: true },
     h('p', {}, h('b', {}, 'Now open the file that just downloaded'), ' (“', vlcFileName(title), '”). It starts the video in VLC.'),
-    h('p', { class: 'note' }, 'The first time, your computer may ask which app to use: pick ', h('b', {}, 'VLC'), ' and tick ', h('b', {}, 'Always'), '. After that, Open in VLC is one click and then open the download. Don’t have VLC? ', h('a', { class: 'link', href: GET_VLC.href, target: '_blank', rel: 'noopener' }, 'Get it free'), '.'));
+    h('p', { class: 'note' }, 'The first time, your computer may ask which app to use: pick ', h('b', {}, 'VLC'), ' and tick ', h('b', {}, 'Always'), '. After that, Open in VLC is one click and then open the download. Don’t have VLC? ', h('a', { class: 'link', href: GET_VLC.href, target: '_blank', rel: 'noopener' }, 'Get it free'), '.'),
+    h('p', { class: 'note' }, 'For subtitles in VLC, save the subtitles file and drag it onto the VLC window: ', saveSubsBtn));
   steps.append(
     h('summary', {}, DEVICE === 'desktop' ? 'Or paste the link into VLC yourself' : 'Play button not working? Paste the link instead'),
     h('ol', { class: 'steps' }, vlcSteps(copyBtn)),
@@ -635,6 +673,7 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { 
     h('p', { class: 'sheet-file' }, h('b', {}, [stream.quality, stream.size].filter(Boolean).join(' · ') || 'Stream'), ' ', stream.title),
     check,
     h('div', { class: 'sheet-actions' }, actions),
+    subsRow,
     DEVICE === 'desktop' ? vlcHelp : null,
     h('p', { class: 'note' }, DEVICE === 'ios'
       ? 'Not playing after a minute? Come back and pick another Ready stream, ideally an MP4 or x264 one.'
@@ -679,6 +718,8 @@ function watchHere(meta, videoId, videoName, stream, ready = []) {
   const backBtn = h('button', { class: 'icon-btn', 'aria-label': 'Close the player', title: 'Close (Esc)', html: ICON.back });
   const shell = h('div', { class: 'player', role: 'dialog', 'aria-label': title },
     h('div', { class: 'player-bar' }, backBtn, h('div', { class: 'ttl' }, title), fsBtn), video, msg, note);
+  const subs = Subtitles.control(video, { type: meta.type, videoId, fileName: stream.title });
+  fsBtn.before(subs.el);
 
   const nextStream = () => ready.find((s) => s !== stream && !notReadyUrls.has(s.url) && !cantPlayHere.has(s.url));
   const choices = () => {
@@ -721,6 +762,7 @@ function watchHere(meta, videoId, videoName, stream, ready = []) {
     const k = e.key.toLowerCase();
     if (k === 'escape') { if (!fullscreenEl()) close(); return; }
     if (k === 'f') toggleFullscreen();
+    else if (k === 'c') subs.toggle();
     else if (k === ' ' || k === 'k') { if (e.target === video) return; video.paused ? video.play() : video.pause(); }
     else if (k === 'arrowright' && e.target !== video) video.currentTime += 10;
     else if (k === 'arrowleft' && e.target !== video) video.currentTime -= 10;
