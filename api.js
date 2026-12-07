@@ -173,6 +173,9 @@ const api = {
     relay: maskRelay(settings.get('relay')), hasRelay: Boolean(relayBase(settings.get('relay'))),
   }),
   async setTorrentio(link) {
+    // A copied stream link (…/resolve/torbox/<key>/…) carries the key too: turn it into the setup link.
+    const fromStream = String(link || '').trim().match(/^https:\/\/torrentio\.strem\.fun\/resolve\/torbox\/([A-Za-z0-9-]{20,})\//);
+    if (fromStream) link = `https://torrentio.strem.fun/torbox=${fromStream[1]}/manifest.json`;
     if (!torrentioBase(link)) throw new Error('That isn’t a Torrentio link set up for TorBox. It should start with https://torrentio.strem.fun/torbox=');
     settings.set({ torrentio: link.trim() });
     return maskLink(link);
@@ -199,6 +202,22 @@ const api = {
   search: (q) => Cinemeta.search(q),
 
   // ---------- Music & Audiobooks (through the relay; TorBox itself refuses this page) ----------
+  // A personal link that sets up another device in one tap. The part after # never leaves the browser.
+  setupLink() {
+    const p = new URLSearchParams();
+    if (torrentioBase(settings.get('torrentio'))) p.set('t', settings.get('torrentio'));
+    if (relayBase(settings.get('relay'))) p.set('r', settings.get('relay'));
+    return p.toString() ? `${location.origin}${location.pathname}#setup?${p}` : null;
+  },
+  isSetupLink: (text) => String(text || '').includes('#setup?'),
+  async applySetupLink(text) {
+    const p = new URLSearchParams(String(text).slice(String(text).indexOf('#setup?') + 7).trim());
+    const done = [];
+    if (p.get('t')) { await this.setTorrentio(p.get('t')); done.push('Movies & TV'); }
+    if (p.get('r')) { await this.setRelay(p.get('r')); done.push('Music & Audiobooks'); }
+    if (!done.length) throw new Error('That setup link is empty.');
+    return done;
+  },
   async setRelay(link) {
     if (!relayBase(link)) throw new Error('That isn’t a music library link. It should look like https://torbox-music-relay.…workers.dev/…');
     settings.set({ relay: link.trim() });

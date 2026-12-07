@@ -115,6 +115,13 @@ function backButton() {
 }
 
 function route() {
+  // A setup link: save it, then drop it from the address bar and history.
+  if (api.isSetupLink(location.hash)) {
+    const link = location.hash;
+    history.replaceState(null, '', `${location.pathname}${location.search}#/`);
+    useSetupLink(link).then(route);
+    return;
+  }
   renderId++;
   const hash = location.hash || '#/';
   const prev = navStack[navStack.length - 1];
@@ -861,6 +868,10 @@ async function renderSettings() {
   const note = h('span', { class: 'note' }, s.hasTorrentio ? `Saved: ${s.torrentio}` : 'No link saved yet.');
   const save = async () => {
     note.className = 'note';
+    if (api.isSetupLink(input.value)) {
+      if (await useSetupLink(input.value)) renderSettings();
+      return;
+    }
     try {
       const masked = await api.setTorrentio(input.value);
       input.value = '';
@@ -890,11 +901,23 @@ async function renderSettings() {
     }
   };
 
+  const setupNote = h('span', { class: 'note' });
+  const copySetup = async () => {
+    const link = api.setupLink();
+    if (!link) { setupNote.textContent = 'Save a link above first.'; return; }
+    try {
+      await navigator.clipboard.writeText(link);
+      setupNote.textContent = 'Copied. Send it only to yourself or someone you trust: it carries your TorBox access.';
+    } catch {
+      setupNote.textContent = 'Couldn’t copy it in this browser.';
+    }
+  };
+
   view.replaceChildren(h('div', { class: 'page' },
     h('h1', {}, 'Settings'),
     h('div', { class: 'field' },
       h('label', { for: 'torrentio-link' }, 'Torrentio link'),
-      h('p', {}, 'Paste the Torrentio link you were sent. It connects this page to TorBox and is kept only in ' + (DEVICE === 'ios' ? 'Safari on this iPad.' : 'this browser.')),
+      h('p', {}, 'Paste the Torrentio link or setup link you were sent. It connects this page to TorBox and is kept only in ' + (DEVICE === 'ios' ? 'Safari on this iPad.' : 'this browser.')),
       input,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: save }, 'Save and test'), note)),
     h('div', { class: 'field' },
@@ -902,6 +925,10 @@ async function renderSettings() {
       h('p', {}, 'Paste the music library link you were sent. It lets this page list the music and audiobooks in TorBox. Kept only in ' + (DEVICE === 'ios' ? 'Safari on this iPad.' : 'this browser.')),
       relayInput,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: saveRelay }, 'Save and test'), relayNote)),
+    h('div', { class: 'field' },
+      h('label', {}, 'Set up another device'),
+      h('p', {}, 'Copies a personal link with everything saved above. Open it once on a new device or browser (or paste it into the Torrentio link box) and it’s ready, nothing else to paste.'),
+      h('div', { class: 'inline' }, h('button', { class: 'btn small', onclick: copySetup }, 'Copy setup link'), setupNote)),
     h('div', { class: 'field' },
       h('label', {}, 'Player'),
       h('p', {}, DEVICE === 'ios'
@@ -914,4 +941,15 @@ async function renderSettings() {
       h('button', { class: 'btn small', onclick: async () => { await api.resetTaste(); homeCache = null; toast('Picks reset.'); } }, 'Reset my picks'))));
 }
 
+async function useSetupLink(text) {
+  try {
+    const done = await api.applySetupLink(text);
+    homeCache = null;
+    toast(`All set: ${done.join(' and ')} ${done.length > 1 ? 'are' : 'is'} connected on this ${DEVICE === 'desktop' ? 'browser' : 'device'}.`, 6000);
+    return true;
+  } catch (err) {
+    toast(`That setup link didn’t work: ${err.message}`, 8000);
+    return false;
+  }
+}
 route();
