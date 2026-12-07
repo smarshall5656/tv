@@ -78,7 +78,7 @@ const Listen = (() => {
     }
   }
   async function itunes(params) {
-    const res = await fetch(`https://itunes.apple.com/search?limit=10&${new URLSearchParams(params)}`);
+    const res = await fetch(`https://itunes.apple.com/search?${new URLSearchParams({ limit: 10, ...params })}`);
     if (!res.ok) throw new Error(String(res.status));
     return (await res.json()).results || [];
   }
@@ -126,6 +126,7 @@ const Listen = (() => {
   let filterText = '';
   async function renderLibrary(tab, fresh = false) {
     if (tab === 'find') return renderFind();
+    if (tab === 'discover') return renderDiscover();
     if (freshNext) { fresh = true; freshNext = false; }
     const rid = renderId;
     const books = tab === 'books';
@@ -157,9 +158,7 @@ const Listen = (() => {
       // Audiobooks you're partway through come first, most recent on top.
       .sort((a, b) => (books ? (progress[b.key]?.at || 0) - (progress[a.key]?.at || 0) : 0));
 
-    const seg = h('div', { class: 'seg', role: 'tablist' },
-      h('a', { href: '#/audio', class: books ? '' : 'on', role: 'tab', 'aria-selected': String(!books) }, `Music · ${music.length}`),
-      h('a', { href: '#/audio/books', class: books ? 'on' : '', role: 'tab', 'aria-selected': String(books) }, `Audiobooks · ${bookList.length}`));
+    const seg = librarySeg(books ? 'books' : 'music', music.length, bookList.length);
     const grid = h('div', { class: 'agrid' });
     const fill = () => grid.replaceChildren(...shown.filter((i) => !filterText || `${i.title} ${i.artist} ${i.name}`.toLowerCase().includes(filterText.toLowerCase())).map(card));
     const filter = h('input', {
@@ -171,7 +170,7 @@ const Listen = (() => {
     const empty = !(books ? bookList : music).length
       ? h('div', { class: 'aempty' },
         h('p', {}, books ? 'No audiobooks in your TorBox yet.' : 'No music in your TorBox yet.'),
-        h('p', { class: 'note' }, 'Add albums and audiobooks to TorBox with Debrid Vault (debridvault.elfhosted.com, sign in with your TorBox key), or any other way. They show up here by themselves.'))
+        h('p', { class: 'note' }, 'Open ', h('a', { class: 'link', href: '#/audio/discover', onclick: () => { discover.kind = books ? 'book' : 'music'; } }, 'Discover'), ' to browse the charts or search anything, and tap to play it.'))
       : null;
     view.replaceChildren(h('div', { class: 'page' },
       h('h1', {}, 'Music & Audiobooks'),
@@ -231,6 +230,260 @@ const Listen = (() => {
         pct > 0 ? h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(pct * 100)}%` })) : null),
       h('div', { class: 'name' }, item.title),
       h('div', { class: 'why' }, sub));
+  }
+
+  // ---------- discover: Apple's charts and catalog; a tap gets it into TorBox and opens it ----------
+  // Nothing has to be added by hand first: tapping an album or audiobook searches the download sites,
+  // picks the best copy (one TorBox already has, so it's there in seconds), adds it and opens it.
+  const discover = { kind: 'music', q: '', results: null, charts: {} };
+  const bigArt = (url) => String(url || '').replace(/\/\d+x\d+bb\.(png|jpe?g)$/, '/600x600bb.jpg');
+  async function chart(kind) {
+    if (discover.charts[kind]) return discover.charts[kind];
+    const res = await fetch(`https://itunes.apple.com/us/rss/${kind === 'book' ? 'topaudiobooks' : 'topalbums'}/limit=50/json`);
+    if (!res.ok) throw new Error(`Apple’s charts didn’t load (${res.status}).`);
+    const entries = ((await res.json()).feed || {}).entry || [];
+    discover.charts[kind] = entries.map((e) => ({
+      title: (e['im:name'] || {}).label || '',
+      artist: (e['im:artist'] || {}).label || '',
+      art: bigArt(((e['im:image'] || []).slice(-1)[0] || {}).label),
+    })).filter((x) => x.title);
+    return discover.charts[kind];
+  }
+  async function catalogSearch(q, kind) {
+    const found = await itunes(kind === 'book'
+      ? { media: 'audiobook', entity: 'audiobook', term: q, limit: 30 }
+      : { media: 'music', entity: 'album', term: q, limit: 30 });
+    return found.map((r) => ({ title: r.collectionName, artist: r.artistName, art: bigArt(r.artworkUrl100) })).filter((x) => x.title);
+  }
+  // "Album (Deluxe Edition) - Single" → "Album"; "Book: A Novel (Unabridged)" → "Book".
+  const coreTitle = (t) => String(t).replace(/\s*[([][^)\]]*[)\]]/g, '').replace(/\s+[-–:]\s.*$|:\s.*$/, '')
+    .replace(/\b(unabridged|abridged|a novel|deluxe|edition|remastered|single|ep)\b/gi, '').replace(/\s+/g, ' ').trim() || String(t);
+  const mainArtist = (a) => String(a).split(/,|&| feat\.?| featuring | and | x /i)[0].trim();
+  const BUNDLE = /discography|collection|complete|anthology|\bbox ?set\b|\d{4}\s*-\s*\d{4}|\balbums\b/i;
+  // Release-name words that say nothing about which album it is.
+  const JUNK = new Set(('flac mp3 aac m4a alac opus wav web webrip cd vinyl lossless hires hi res kbps vbr cbr bit khz '
+    + 'deluxe edition expanded remaster remastered anniversary album ep single explicit clean version pmedia mixtape tracks').split(' '));
+  // What a music release's name says besides the artist: "Artist - Family Christmas (2022) FLAC" → family, christmas.
+  const restOf = (name, artist) => {
+    const skip = new Set(words(artist));
+    return words(name).filter((w) => !skip.has(w) && !JUNK.has(w) && !/^\d+(bit|khz|kbps)?$/.test(w));
+  };
+  // The copy to get: the title must match, and for music the artist too (no covers or tribute albums),
+  // with nothing much else in the name ("Christmas" isn't "Family Christmas").
+  // Ready ones first (TorBox has them already), single releases over discographies, then most shared.
+  function bestCopy(results, want, kind) {
+    const title = coreTitle(want.title);
+    const artist = mainArtist(want.artist);
+    const titleWords = new Set(words(title));
+    const sameAlbum = (r) => {
+      const rest = restOf(r.title, artist);
+      return !rest.length || rest.filter((w) => titleWords.has(w)).length / rest.length >= 0.6;
+    };
+    const fits = results.filter((r) => sameTitle(title, r.title)
+      && (kind === 'book' || ((!artist || sameTitle(artist, r.title)) && (BUNDLE.test(r.title) || sameAlbum(r)))));
+    const score = (r) => (r.ready ? 1000 : 0) + (BUNDLE.test(r.title) ? -400 : 0)
+      + (kind === 'book' && artist && sameTitle(artist, r.title) ? 200 : 0) + Math.min(Number(r.seeders) || 0, 200);
+    return fits.sort((a, b) => score(b) - score(a))[0] || null;
+  }
+  const ownedCopy = (items, want, kind) => items.find((i) => (kindOf(i) === 'audiobook') === (kind === 'book')
+    && sameTitle(coreTitle(want.title), i.title) && (!want.artist || kind === 'book' || sameTitle(mainArtist(want.artist), `${i.artist} ${i.name}`)));
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Which copy of something to get, remembered for 6 hours on this device: { state: 'ready' | 'download' | 'none', copy }.
+  const AVAIL_MS = 6 * 3600 * 1000;
+  const avail = load('discoverAvail', {});
+  const wantId = (want, kind) => `${kind}|${want.artist}|${want.title}`;
+  async function findCopy(want, kind, { fresh = false } = {}) {
+    const id = wantId(want, kind);
+    const known = avail[id];
+    if (!fresh && known && Date.now() - known.at < AVAIL_MS) return known;
+    const title = coreTitle(want.title);
+    const queries = [...new Set([`${mainArtist(want.artist)} ${title}`.trim(), title])];
+    let best = null;
+    for (const q of queries) {
+      const { results } = await api.searchAudio(q, kind);
+      const pick = bestCopy(results || [], want, kind);
+      if (pick && (!best || (pick.ready && !best.ready))) best = pick;
+      if (best && best.ready) break;
+    }
+    const found = { at: Date.now(), state: !best ? 'none' : best.ready ? 'ready' : 'download', copy: best && { hash: best.hash, title: best.title, ready: best.ready } };
+    avail[id] = found;
+    for (const [k, v] of Object.entries(avail)) if (Date.now() - v.at > AVAIL_MS) delete avail[k];
+    save('discoverAvail', avail);
+    return found;
+  }
+  // Looks up a page of cards in the background, two at a time, and badges each.
+  let availQueue = [];
+  let availBusy = 0;
+  function checkLater(want, kind, mark) {
+    availQueue.push([want, kind, mark]);
+    setTimeout(pumpAvail, 50); // after the card is on the page
+  }
+  function pumpAvail() {
+    while (availBusy < 2 && availQueue.length) {
+      const [want, kind, mark] = availQueue.shift();
+      if (!mark.isConnected()) continue; // left the page
+      availBusy++;
+      findCopy(want, kind).then((f) => mark.set(f.state)).catch(() => {}).finally(() => { availBusy--; pumpAvail(); });
+    }
+  }
+
+  const getting = new Map(); // "kind|artist|title" -> promise, so a double tap doesn't add twice
+  async function getIt(want, kind, label) {
+    const id = wantId(want, kind);
+    if (getting.has(id)) return getting.get(id);
+    const job = (async () => {
+      const data = await getLibrary();
+      const have = ownedCopy(data.items || [], want, kind);
+      if (have) { location.hash = `#/album/${encodeURIComponent(have.key)}`; return; }
+      label('Finding a copy…');
+      const title = coreTitle(want.title);
+      let found = await findCopy(want, kind);
+      if (found.state !== 'ready') found = await findCopy(want, kind, { fresh: true }); // maybe TorBox has it by now
+      const best = found.copy;
+      if (!best) {
+        label('No copy found');
+        lastFind.kind = kind;
+        lastFind.q = `${mainArtist(want.artist)} ${title}`.trim();
+        lastFind.results = null;
+        toast(`Couldn’t find a copy of “${want.title}”. Try Find music & audiobooks to search by hand.`, 6000);
+        return;
+      }
+      label('Adding to TorBox…');
+      const added = await api.addAudio(best.hash, best.title);
+      rememberAdd(added && added.torrentId);
+      libCache = null;
+      freshNext = true;
+      if (!best.ready) {
+        label('Downloading on TorBox');
+        toast(`TorBox is downloading “${want.title}”. It shows in your library when it’s done (under “Downloading on TorBox” until then).`, 7000);
+        return;
+      }
+      label('Opening…');
+      for (let i = 0; i < 10; i++) {
+        const fresh = await getLibrary(true);
+        const item = (fresh.items || []).find((x) => added && x.key === `torrent:${added.torrentId}`) || ownedCopy(fresh.items || [], want, kind);
+        if (item && item.tracks.length) {
+          label('In your library');
+          location.hash = `#/album/${encodeURIComponent(item.key)}`;
+          toast('It’s in your library now. Press play.', 3500);
+          return;
+        }
+        await sleep(2500);
+      }
+      label('Added');
+      toast(`Added “${want.title}”. It’ll show in your library in a minute.`, 5000);
+    })().catch((err) => { label('Try again'); toast(`Couldn’t get it: ${err.message}`, 5000); })
+      .finally(() => getting.delete(id));
+    getting.set(id, job);
+    return job;
+  }
+
+  function discoverCard(want, kind, owned) {
+    const img = h('img', { alt: '', loading: 'lazy', src: want.art || null });
+    img.addEventListener('load', () => img.classList.add('in'));
+    const why = h('div', { class: 'why' }, want.artist);
+    const badge = h('span', { class: 'badge', hidden: !owned }, 'In your library');
+    const btn = h('button', { class: 'acard dcard', title: `${want.title} · ${want.artist}` },
+      h('div', { class: 'acard-art' }, h('div', { class: 'acover' }, h('span', { class: 'ainit' }, initials(want.title)), img), badge),
+      h('div', { class: 'name' }, want.title), why);
+    const label = (text, cls = '') => { badge.textContent = text; badge.className = `badge ${cls}`.trim(); badge.hidden = false; };
+    if (!owned) {
+      checkLater(want, kind, {
+        isConnected: () => btn.isConnected,
+        set: (state) => {
+          if (btn.classList.contains('busy')) return;
+          btn.classList.toggle('none', state === 'none');
+          if (state === 'ready') label('Ready', 'ready');
+          else if (state === 'download') label('Takes a while');
+          else label('Not available');
+        },
+      });
+    }
+    btn.onclick = () => {
+      btn.classList.add('busy');
+      btn.classList.remove('none');
+      getIt(want, kind, (text) => label(text))
+        .finally(() => btn.classList.remove('busy'));
+    };
+    return btn;
+  }
+
+  async function renderDiscover() {
+    const rid = renderId;
+    const kind = discover.kind;
+    const book = kind === 'book';
+    const status = h('p', { class: 'note', role: 'status' });
+    const grid = h('div', { class: 'agrid' });
+    const heading = h('h2', { class: 'dhead' });
+    const input = h('input', { class: 'search-box', type: 'search', value: discover.q, 'aria-label': 'Search',
+      placeholder: book ? 'Search any audiobook or author' : 'Search any album or artist' });
+    const tab = (k, text) => h('button', { type: 'button', class: discover.kind === k ? 'on' : '', role: 'tab', 'aria-selected': String(discover.kind === k),
+      onclick: () => { if (discover.kind === k) return; discover.kind = k; discover.results = null; discover.q = ''; renderDiscover(); } }, text);
+    let owned = [];
+    const paint = (list, title) => {
+      heading.textContent = title;
+      grid.replaceChildren(...list.map((w) => discoverCard(w, kind, Boolean(ownedCopy(owned, w, kind)))));
+    };
+    let seq = 0;
+    const run = async () => {
+      const q = input.value.trim();
+      discover.q = q;
+      const mine = ++seq;
+      if (!q) { discover.results = null; status.textContent = ''; return showChart(); }
+      status.textContent = 'Searching…';
+      try {
+        const found = await catalogSearch(q, kind);
+        if (mine !== seq || stale(rid)) return;
+        discover.results = found;
+        status.textContent = found.length ? '' : `Nothing found for “${q}”.`;
+        paint(found, `Results for “${q}”`);
+      } catch (err) {
+        if (mine === seq) status.textContent = `Search failed: ${err.message}`;
+      }
+    };
+    const showChart = async () => {
+      status.textContent = 'Loading the charts…';
+      try {
+        const list = await chart(kind);
+        if (stale(rid) || discover.q) return;
+        status.textContent = '';
+        paint(list, book ? 'Top audiobooks right now' : 'Top 50 albums right now');
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    };
+    const form = h('form', { class: 'find-form', onsubmit: (e) => { e.preventDefault(); run(); } },
+      input, h('button', { class: 'btn primary', type: 'submit' }, 'Search'));
+    view.replaceChildren(h('div', { class: 'page' },
+      h('h1', {}, 'Music & Audiobooks'),
+      h('div', { class: 'atools' }, librarySeg('discover')),
+      h('p', { class: 'note' }, 'Everything here can be played: tap an album or audiobook and it’s added to your TorBox and opened, usually in a few seconds.'),
+      h('div', { class: 'seg', role: 'tablist' }, tab('music', 'Music'), tab('book', 'Audiobooks')),
+      form, status, heading, grid));
+    let lib = {};
+    try { lib = await getLibrary(); } catch { /* charts still show; adding reports its own error */ }
+    if (stale(rid)) return;
+    if (lib.needsKey || lib.needsRelay) {
+      status.replaceChildren(lib.needsRelay
+        ? 'Paste the music library link you were sent into Settings first, so this page can reach TorBox. '
+        : 'Add your TorBox API key in Settings first. ', h('a', { class: 'link', href: '#/settings' }, 'Open settings'));
+      form.remove();
+      return;
+    }
+    owned = lib.items || [];
+    if (discover.q && discover.results) paint(discover.results, `Results for “${discover.q}”`);
+    else showChart();
+    restoreScreen();
+  }
+
+  // Music · Audiobooks · Discover tabs (counts once the library is loaded).
+  function librarySeg(active, musicCount, bookCount) {
+    const tab = (key, href, text) => h('a', { href, class: active === key ? 'on' : '', role: 'tab', 'aria-selected': String(active === key) }, text);
+    return h('div', { class: 'seg', role: 'tablist' },
+      tab('music', '#/audio', musicCount == null ? 'Music' : `Music · ${musicCount}`),
+      tab('books', '#/audio/books', bookCount == null ? 'Audiobooks' : `Audiobooks · ${bookCount}`),
+      tab('discover', '#/audio/discover', 'Discover'));
   }
 
   // ---------- find & add ----------
@@ -610,7 +863,7 @@ const Listen = (() => {
     on('seekto', (d) => { if (Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; });
   }
 
-  return { renderLibrary, renderAlbum, playAlbum, addToQueue, stop, audio, queue: () => queue.map((e) => `${e.item.title} / ${e.item.tracks[e.i].title}`), qi: () => qi };
+  return { renderLibrary, renderAlbum, playAlbum, addToQueue, stop, audio, discoverParts: { chart, catalogSearch, bestCopy, coreTitle }, queue: () => queue.map((e) => `${e.item.title} / ${e.item.tracks[e.i].title}`), qi: () => qi };
 })();
 
 // eslint-disable-next-line no-unused-vars

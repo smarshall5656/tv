@@ -492,3 +492,13 @@ body.listening main { padding-bottom: 104px; }
   .watch-list { position: static; max-height: 280px; }
   .watch-head .tabs { margin-left: 0; }
 }
+
+/* Music & Audiobooks: Discover */
+.dcard { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dcard.busy { cursor: progress; }
+.dcard.busy .acover { opacity: 0.55; }
+.dhead { margin: 22px 0 16px; font: 600 20px var(--display); }
+.dhead:empty { display: none; }
+.acard-art .badge.ready { background: var(--teal); color: var(--ink); }
+.dcard.none { opacity: 0.45; }
+.dcard.none:hover { opacity: 0.8; }
