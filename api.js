@@ -1,6 +1,6 @@
 // iPad version of the desktop app's main process (src/main.js): the same `api` calls the screens use,
-// with streams coming only from a Torrentio link set up for TorBox. Torrentio's links play in VLC on
-// the iPad; TorBox's own API can't be called from a web page, so this version never talks to it.
+// with streams coming only from a Torrentio link set up for TorBox. Torrentio's links play in the browser,
+// or in VLC; TorBox's own API can't be called from a web page, so this version never talks to it.
 /* global Cinemeta, Scoring */
 
 // Tiny localStorage store with the desktop Store's get/set shape. Private browsing can block
@@ -52,8 +52,11 @@ function sizeOf(text) {
   return { size: `${m[1]} ${m[2].toUpperCase()}`, bytes };
 }
 
-// How likely VLC on an iPad plays it smoothly: small MP4/x264 files best, big HEVC/HDR remuxes worst.
-function iPadFriendly(name, bytes) {
+// How likely a file plays without trouble: small MP4/x264 files play almost anywhere, big HEVC/HDR
+// remuxes are the hardest. Away from an iPhone/iPad (where VLC plays any sound) files usually play in the
+// browser, which can't play Dolby or DTS sound, so those rank lower there.
+const PLAYS_IN_VLC = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function easyToPlay(name, bytes) {
   const n = name.toLowerCase();
   let score = 0;
   if (/\.mp4$|\bmp4\b/.test(n)) score += 2;
@@ -61,6 +64,11 @@ function iPadFriendly(name, bytes) {
   if (/x265|h\.?265|hevc|10.?bit/.test(n)) score -= 1;
   if (/\bhdr|dolby.?vision|\bdv\b|remux/.test(n)) score -= 2;
   if (bytes && bytes > 20 * 1024 ** 3) score -= 2;
+  if (!PLAYS_IN_VLC) {
+    if (/\bdts|truehd|atmos/.test(n)) score -= 2;
+    else if (/\bddp?(\+|\d|\b)|e-?ac-?3|\bac-?3/.test(n)) score -= 1;
+    if (/\baac/.test(n)) score += 1;
+  }
   return score;
 }
 
@@ -91,7 +99,7 @@ async function listStreams(type, id) {
       size,
       sizeBytes: bytes,
       seeders: seeders ? Number(seeders) : null,
-      friendly: iPadFriendly(`${fileName} ${s.behaviorHints?.filename || ''}`, bytes),
+      friendly: easyToPlay(`${fileName} ${s.behaviorHints?.filename || ''}`, bytes),
       url: s.url,
     };
   });

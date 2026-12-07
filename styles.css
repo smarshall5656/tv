@@ -261,6 +261,15 @@ details.more .streams { margin-top: 8px; }
 .stream .state { text-align: right; }
 @media (max-width: 520px) { .sheet-actions { grid-template-columns: 1fr; } }
 
+/* ---------- the player in the page ---------- */
+.player-msg[hidden], .player-note[hidden] { display: none; }
+.player-choices { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.player-note { position: absolute; left: 50%; bottom: 86px; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); display: grid; gap: 12px; padding: 16px 48px 16px 20px; border-radius: 16px; background: rgba(22, 26, 51, 0.95); z-index: 3; }
+.player-note p { margin: 0; }
+.player-note .player-choices { justify-content: flex-start; }
+.player-note .note-close { position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; }
+.player-note .note-close svg, .player-bar .icon-btn svg { width: 20px; height: 20px; }
+
 /* ---------- Music & Audiobooks ---------- */
 .atools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 26px; }
 .seg { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--dusk); }

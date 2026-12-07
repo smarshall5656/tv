@@ -471,9 +471,9 @@ async function loadStreams(panel, meta, videoId, videoName, autoplay = false) {
     h('div', { style: 'min-width:0' },
       h('div', { class: 't' }, s.title),
       h('div', { class: 'm' }, [s.source, s.size, s.seeders != null ? `${s.seeders} seeders` : null].filter(Boolean).join('  ·  '))),
-    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (s.friendly > 0 ? 'Ready · best for iPad' : 'Ready') : 'Needs download'));
+    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (s.friendly > 0 ? 'Ready · easy to play' : 'Ready') : 'Needs download'));
   if (ready.length) {
-    body.push(h('p', { class: 'note' }, 'Ready streams are already on TorBox. The ones at the top play best on an iPad.'),
+    body.push(h('p', { class: 'note' }, 'Ready streams are already on TorBox. The ones at the top are the easiest to play.'),
       h('div', { class: 'streams' }, ready.slice(0, 60).map(row)));
   } else if (streams.length) {
     body.push(h('p', { class: 'note' }, 'Nothing for this title is on TorBox yet, so these may not play.'));
@@ -488,19 +488,51 @@ async function loadStreams(panel, meta, videoId, videoName, autoplay = false) {
   else if (autoplay && streams.length) toast('Nothing is ready for this title yet. Pick a stream below.');
 }
 
-// ---------- send to VLC ----------
-// Play hands the link to VLC (or Infuse) through its x-callback URL. VLC played these links when
-// pasted in (Browse → Open Network Stream) but not via vlc://, so Copy link stays as the backup.
+// ---------- playing ----------
+// iPhone/iPad (iPadOS reports itself as a Mac, but with a touch screen), Android, or a computer.
+const DEVICE = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  ? 'ios' : /Android/i.test(navigator.userAgent) ? 'android' : 'desktop';
+const ON_MAC = /Mac/.test(navigator.platform);
+// On iPhone/iPad, VLC and Infuse open through their x-callback links (VLC played these links when pasted
+// in but not via vlc://). Android's VLC opens through an intent link. Computers have no link that opens
+// VLC, so there the link is copied and pasted into VLC.
 const playLinks = {
   vlc: (url) => `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}`,
   infuse: (url) => `infuse://x-callback-url/play?url=${encodeURIComponent(url)}`,
+  android: (url) => `intent:${url.replace(/^https?:/, '')}#Intent;scheme=https;package=org.videolan.vlc;type=video/*;end`,
 };
-// Files Torrentio called ready that turned out to be still downloading on TorBox (this visit only).
+const GET_VLC = {
+  ios: { href: 'https://apps.apple.com/app/vlc-media-player/id650377962', label: 'Get VLC on the App Store' },
+  android: { href: 'https://play.google.com/store/apps/details?id=org.videolan.vlc', label: 'Get VLC on Google Play' },
+  desktop: { href: 'https://www.videolan.org/vlc/', label: 'Get VLC from videolan.org' },
+}[DEVICE];
+// How to paste a copied link into VLC on this device.
+function vlcSteps(copyBtn) {
+  if (DEVICE === 'ios') {
+    return [h('li', {}, 'Tap ', copyBtn, '.'),
+      h('li', {}, 'In VLC, tap ', h('b', {}, 'Browse'), ' in the tabs along the top, then ', h('b', {}, 'Open Network Stream'), '.'),
+      h('li', {}, 'Paste the link and tap ', h('b', {}, 'Open Network Stream'), '.')];
+  }
+  if (DEVICE === 'android') {
+    return [h('li', {}, 'Tap ', copyBtn, '.'),
+      h('li', {}, 'In VLC, open ', h('b', {}, 'More'), ', then ', h('b', {}, 'New stream'), '.'),
+      h('li', {}, 'Paste the link and start it.')];
+  }
+  return [h('li', {}, 'Click ', copyBtn, '.'),
+    ON_MAC
+      ? h('li', {}, 'In VLC, choose ', h('b', {}, 'File → Open Network'), ' (Cmd+N).')
+      : h('li', {}, 'In VLC, choose ', h('b', {}, 'Media → Open Network Stream'), ' (Ctrl+N).'),
+    h('li', {}, 'Paste the link and click ', h('b', {}, ON_MAC ? 'Open' : 'Play'), '.')];
+}
+
+// Files Torrentio called ready that turned out to be still downloading on TorBox, and files this browser
+// couldn't play (this visit only).
 const notReadyUrls = new Set();
+const cantPlayHere = new Set();
 let playSeq = 0;
 // `ready` is the title's list of Ready streams, used to offer (or, when autoplaying, jump to) the next
 // one if this file turns out to be still downloading.
-function play(meta, videoId, videoName, stream, ready = [], autoplay = false) {
+function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { showSteps = false } = {}) {
   const mine = ++playSeq;
   const title = videoName ? `${meta.name} · ${videoName}` : meta.name;
   const status = h('p', { class: 'note', role: 'status' });
@@ -517,7 +549,7 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false) {
       return;
     }
     check.className = 'note err';
-    check.replaceChildren('TorBox is still downloading this file, so VLC would only show a “downloading” message. ',
+    check.replaceChildren('TorBox is still downloading this file, so it would only show a “downloading” message. ',
       next
         ? h('button', { class: 'btn small', onclick: () => play(meta, videoId, videoName, next, ready) }, 'Try the next ready stream')
         : 'Try again in a few minutes, or pick another stream.');
@@ -529,21 +561,46 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false) {
     api.tasteEvent(slimItem(meta), 'play');
     homeCache = null;
   };
-  const vlcBtn = h('a', { class: 'btn primary big', href: playLinks.vlc(stream.url), onclick: remember }, iconEl('play'), 'Play in VLC');
-  const infuseBtn = h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse');
+  const steps = h('details', { class: 'more' });
   const copyBtn = h('button', { class: 'btn small' }, 'Copy link');
-  copyBtn.onclick = async () => {
+  const copy = async () => {
     try {
       await navigator.clipboard.writeText(stream.url);
       status.textContent = 'Copied. Now switch to VLC.';
     } catch {
       linkBox.focus();
       linkBox.select();
-      status.textContent = 'Tap Copy in the menu that appears, then switch to VLC.';
+      status.textContent = DEVICE === 'desktop' ? 'Press Ctrl+C (Cmd+C on a Mac) to copy it, then switch to VLC.' : 'Tap Copy in the menu that appears, then switch to VLC.';
     }
     copyBtn.textContent = 'Copied';
     remember();
   };
+  copyBtn.onclick = copy;
+
+  const playHere = h('button', {
+    class: `btn big${DEVICE === 'ios' ? '' : ' primary'}`,
+    onclick: () => { remember(); close(); watchHere(meta, videoId, videoName, stream, ready); },
+  }, iconEl('play'), DEVICE === 'ios' ? 'Play here in the browser' : 'Play here');
+  let actions;
+  if (DEVICE === 'ios') {
+    playHere.style.gridColumn = '1 / -1';
+    actions = [
+      h('a', { class: 'btn primary big', href: playLinks.vlc(stream.url), onclick: remember }, iconEl('play'), 'Play in VLC'),
+      h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse'),
+      playHere];
+  } else if (DEVICE === 'android') {
+    actions = [playHere, h('a', { class: 'btn big', href: playLinks.android(stream.url), onclick: remember }, 'Play in VLC')];
+  } else {
+    // A computer's VLC has no link that opens it: copy the link and show where to paste it.
+    actions = [playHere, h('button', { class: 'btn big', onclick: () => { steps.open = true; copy(); } }, 'Open in VLC')];
+  }
+  steps.append(
+    h('summary', {}, DEVICE === 'desktop' ? 'Play it in VLC instead' : 'Play button not working? Paste the link instead'),
+    h('ol', { class: 'steps' }, vlcSteps(copyBtn)),
+    status,
+    linkBox);
+  if (showSteps) steps.open = true;
+
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const close = () => {
     document.removeEventListener('keydown', onKey);
@@ -557,20 +614,179 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false) {
       h('button', { class: 'icon-btn', 'aria-label': 'Close', html: ICON.close, onclick: close })),
     h('p', { class: 'sheet-file' }, h('b', {}, [stream.quality, stream.size].filter(Boolean).join(' · ') || 'Stream'), ' ', stream.title),
     check,
-    h('div', { class: 'sheet-actions' }, vlcBtn, infuseBtn),
-    h('p', { class: 'note' }, 'Not playing after a minute? Come back and pick another Ready stream, ideally an MP4 or x264 one.'),
-    h('details', { class: 'more' },
-      h('summary', {}, 'Play button not working? Paste the link instead'),
-      h('ol', { class: 'steps' },
-        h('li', {}, 'Tap ', copyBtn, '.'),
-        h('li', {}, 'In VLC, tap ', h('b', {}, 'Browse'), ' in the tabs along the top, then ', h('b', {}, 'Open Network Stream'), '.'),
-        h('li', {}, 'Paste the link and tap ', h('b', {}, 'Open Network Stream'), '.')),
-      status,
-      linkBox));
+    h('div', { class: 'sheet-actions' }, actions),
+    h('p', { class: 'note' }, DEVICE === 'ios'
+      ? 'Not playing after a minute? Come back and pick another Ready stream, ideally an MP4 or x264 one.'
+      : 'No picture or no sound? Pick another Ready stream (the “easy to play” ones work best), or use VLC.'),
+    steps);
   playerEl.onclick = (e) => { if (e.target === playerEl) close(); };
   playerEl.replaceChildren(sheet);
   playerEl.hidden = false;
-  vlcBtn.focus();
+  (showSteps ? copyBtn : actions[0]).focus();
+}
+
+// ---------- the player in the page ----------
+// Plays the file right in the browser. Browsers play H.264 video with ordinary (AAC) sound well; Dolby or
+// DTS sound, and some HEVC/HDR files, don't play, so the player watches for that and offers another
+// stream or VLC instead.
+const POSITIONS_KEY = 'tbs.positions';
+function readPositions() {
+  try { return JSON.parse(localStorage.getItem(POSITIONS_KEY) || '{}'); } catch { return {}; }
+}
+function savePosition(videoId, seconds, duration) {
+  const all = readPositions();
+  if (!duration || seconds < 30 || duration - seconds < 90) delete all[videoId];
+  else all[videoId] = { t: Math.floor(seconds), at: Date.now() };
+  const newest = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 200);
+  try { localStorage.setItem(POSITIONS_KEY, JSON.stringify(Object.fromEntries(newest))); } catch { /* storage unavailable */ }
+}
+const clock = (s) => {
+  const t = Math.floor(s);
+  const hh = Math.floor(t / 3600);
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(hh ? 2 : 1, '0');
+  return `${hh ? `${hh}:` : ''}${mm}:${String(t % 60).padStart(2, '0')}`;
+};
+
+let watchSeq = 0;
+function watchHere(meta, videoId, videoName, stream, ready = []) {
+  const mine = ++watchSeq;
+  const title = videoName ? `${meta.name} · ${videoName}` : meta.name;
+  const video = h('video', { controls: true, playsinline: true, preload: 'auto' });
+  const msg = h('div', { class: 'player-msg' }, h('div', { class: 'spinner' }), h('p', {}, 'Starting…'));
+  const note = h('div', { class: 'player-note', role: 'status', hidden: true });
+  const fsBtn = h('button', { class: 'icon-btn', 'aria-label': 'Full screen', title: 'Full screen (F)', html: ICON.fullscreen });
+  const backBtn = h('button', { class: 'icon-btn', 'aria-label': 'Close the player', title: 'Close (Esc)', html: ICON.back });
+  const shell = h('div', { class: 'player', role: 'dialog', 'aria-label': title },
+    h('div', { class: 'player-bar' }, backBtn, h('div', { class: 'ttl' }, title), fsBtn), video, msg, note);
+
+  const nextStream = () => ready.find((s) => s !== stream && !notReadyUrls.has(s.url) && !cantPlayHere.has(s.url));
+  const choices = () => {
+    const next = nextStream();
+    return h('div', { class: 'player-choices' },
+      next ? h('button', { class: 'btn primary small', onclick: () => { close(); watchHere(meta, videoId, videoName, next, ready); } }, 'Try the next ready stream') : null,
+      h('button', { class: 'btn small', onclick: () => { close(); play(meta, videoId, videoName, stream, ready, false, { showSteps: true }); } }, 'Play in VLC instead'),
+      h('button', { class: 'btn small', onclick: () => close() }, 'Close'));
+  };
+  const problem = (text) => {
+    if (mine !== watchSeq) return;
+    video.pause();
+    note.hidden = true;
+    msg.replaceChildren(h('p', {}, text), choices());
+    msg.hidden = false;
+  };
+
+  let saveTimer = 0;
+  let idleTimer = 0;
+  let checkedSound = false;
+  const wake = () => {
+    shell.classList.remove('idle');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (!video.paused) shell.classList.add('idle'); }, 3000);
+  };
+  const fullscreenEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const toggleFullscreen = () => {
+    if (fullscreenEl()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    if (shell.requestFullscreen) return shell.requestFullscreen().catch(() => {});
+    if (shell.webkitRequestFullscreen) return shell.webkitRequestFullscreen();
+    if (video.webkitEnterFullscreen) return video.webkitEnterFullscreen(); // iPhone
+  };
+  const onFullscreen = () => {
+    const on = Boolean(fullscreenEl());
+    fsBtn.innerHTML = on ? ICON.exitFullscreen : ICON.fullscreen;
+    fsBtn.setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen');
+  };
+  const onKey = (e) => {
+    if (e.target instanceof HTMLButtonElement && (e.key === ' ' || e.key === 'Enter')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') { if (!fullscreenEl()) close(); return; }
+    if (k === 'f') toggleFullscreen();
+    else if (k === ' ' || k === 'k') { if (e.target === video) return; video.paused ? video.play() : video.pause(); }
+    else if (k === 'arrowright' && e.target !== video) video.currentTime += 10;
+    else if (k === 'arrowleft' && e.target !== video) video.currentTime -= 10;
+    else return;
+    e.preventDefault();
+    wake();
+  };
+  function close() {
+    if (mine === watchSeq) watchSeq++;
+    if (video.currentTime) savePosition(videoId, video.currentTime, video.duration);
+    clearInterval(saveTimer);
+    clearTimeout(idleTimer);
+    document.removeEventListener('keydown', onKey);
+    document.removeEventListener('fullscreenchange', onFullscreen);
+    document.removeEventListener('webkitfullscreenchange', onFullscreen);
+    if (fullscreenEl()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    video.pause();
+    video.removeAttribute('src');
+    video.load(); // stop downloading
+    shell.remove();
+  }
+
+  backBtn.onclick = close;
+  fsBtn.onclick = toggleFullscreen;
+  shell.addEventListener('mousemove', wake);
+  shell.addEventListener('touchstart', wake, { passive: true });
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('fullscreenchange', onFullscreen);
+  document.addEventListener('webkitfullscreenchange', onFullscreen);
+
+  const slow = setTimeout(() => {
+    if (mine === watchSeq && video.readyState < 1) problem('This is taking a long time to start. TorBox may be slow right now, or this browser can’t open the file.');
+  }, 30000);
+  video.addEventListener('loadedmetadata', () => {
+    clearTimeout(slow);
+    if (Number.isFinite(video.duration) && video.duration < PLACEHOLDER_MAX_SECONDS) {
+      notReadyUrls.add(stream.url);
+      problem('TorBox is still downloading this file, so it only has a short “downloading” clip. Try another ready stream, or come back in a few minutes.');
+      return;
+    }
+    const saved = readPositions()[videoId];
+    if (saved && saved.t < video.duration - 90) {
+      video.currentTime = saved.t;
+      toast(`Picking up where you left off, at ${clock(saved.t)}.`);
+    }
+  });
+  video.addEventListener('playing', () => {
+    msg.hidden = true;
+    wake();
+    if (checkedSound) return;
+    checkedSound = true;
+    // Give it a few seconds, then check that there's a picture and sound.
+    setTimeout(() => {
+      if (mine !== watchSeq || video.paused) { checkedSound = false; return; }
+      if (video.videoWidth === 0) {
+        cantPlayHere.add(stream.url);
+        problem('This browser can play this file’s sound but not its picture (it’s probably HEVC or HDR).');
+        return;
+      }
+      const silent = ('webkitAudioDecodedByteCount' in video && video.webkitAudioDecodedByteCount === 0)
+        || video.mozHasAudio === false
+        || (video.audioTracks && video.audioTracks.length === 0);
+      if (silent) {
+        note.replaceChildren(
+          h('p', {}, 'No sound? This file’s sound is probably Dolby or DTS, which browsers can’t play.'),
+          choices(),
+          h('button', { class: 'icon-btn note-close', 'aria-label': 'Dismiss', html: ICON.close, onclick: () => { note.hidden = true; } }));
+        note.hidden = false;
+      }
+    }, 4000);
+  });
+  video.addEventListener('waiting', () => { if (msg.hidden && video.currentTime === 0) msg.hidden = false; });
+  video.addEventListener('pause', () => shell.classList.remove('idle'));
+  video.addEventListener('ended', () => savePosition(videoId, 0, 0));
+  video.addEventListener('error', () => {
+    clearTimeout(slow);
+    const code = video.error && video.error.code;
+    if (code === 2) return problem('Lost the connection to TorBox. Check your internet connection and try again.');
+    cantPlayHere.add(stream.url);
+    problem('This browser can’t play this file. MP4 or x264 files (marked “easy to play”) work best in a browser.');
+  });
+  saveTimer = setInterval(() => { if (!video.paused) savePosition(videoId, video.currentTime, video.duration); }, 5000);
+
+  document.body.append(shell);
+  video.src = stream.url;
+  video.play().catch(() => { if (mine === watchSeq && !video.error) msg.hidden = true; }); // autoplay blocked: the play button is right there
+  video.focus();
 }
 
 // ---------- settings ----------
@@ -615,18 +831,20 @@ async function renderSettings() {
     h('h1', {}, 'Settings'),
     h('div', { class: 'field' },
       h('label', { for: 'torrentio-link' }, 'Torrentio link'),
-      h('p', {}, 'Paste the Torrentio link you were sent. It connects this page to TorBox and is kept only in Safari on this iPad.'),
+      h('p', {}, 'Paste the Torrentio link you were sent. It connects this page to TorBox and is kept only in this browser.'),
       input,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: save }, 'Save and test'), note)),
     h('div', { class: 'field' },
       h('label', { for: 'relay-link' }, 'Music & Audiobooks link'),
-      h('p', {}, 'Paste the music library link you were sent. It lets this page list the music and audiobooks in TorBox. Kept only in Safari on this iPad.'),
+      h('p', {}, 'Paste the music library link you were sent. It lets this page list the music and audiobooks in TorBox. Kept only in this browser.'),
       relayInput,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: saveRelay }, 'Save and test'), relayNote)),
     h('div', { class: 'field' },
       h('label', {}, 'Player'),
-      h('p', {}, 'Videos play in VLC, a free app.'),
-      h('a', { class: 'link', href: 'https://apps.apple.com/app/vlc-media-player/id650377962', target: '_blank', rel: 'noopener' }, 'Get VLC on the App Store')),
+      h('p', {}, DEVICE === 'ios'
+        ? 'Videos play in VLC, a free app (or Infuse). Some also play right here in the browser.'
+        : 'Videos play right here in the browser. For files whose sound or picture won’t play, use VLC, a free app.'),
+      h('a', { class: 'link', href: GET_VLC.href, target: '_blank', rel: 'noopener' }, GET_VLC.label)),
     h('div', { class: 'field' },
       h('label', {}, 'Your picks'),
       h('p', {}, 'Featured picks learn from what you watch and rate. Reset to start fresh.'),
