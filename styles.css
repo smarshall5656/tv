@@ -270,6 +270,12 @@ details.more .streams { margin-top: 8px; }
 .player-note .note-close { position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; }
 .player-note .note-close svg, .player-bar .icon-btn svg { width: 20px; height: 20px; }
 
+.stream .q.cam { background: rgba(255, 170, 80, 0.16); color: #ffbe7a; }
+.note.warn { color: #ffbe7a; }
+.vlc-help { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--ink); }
+.vlc-help[hidden] { display: none; }
+.vlc-help p { margin: 0; }
+
 /* ---------- Music & Audiobooks ---------- */
 .atools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 26px; }
 .seg { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--dusk); }

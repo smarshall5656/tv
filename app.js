@@ -467,13 +467,19 @@ async function loadStreams(panel, meta, videoId, videoName, autoplay = false) {
   const ready = streams.filter((s) => s.cached);
   const later = streams.filter((s) => !s.cached);
   const row = (s) => h('button', { class: 'stream', title: s.title, onclick: () => play(meta, videoId, videoName, s, s.cached ? ready : []) },
-    h('span', { class: 'q' }, s.quality || 'SD'),
+    h('span', { class: `q${s.theater && DEVICE !== 'ios' ? ' cam' : ''}` }, s.theater && DEVICE !== 'ios' ? 'CAM' : s.quality || 'SD'),
     h('div', { style: 'min-width:0' },
       h('div', { class: 't' }, s.title),
       h('div', { class: 'm' }, [s.source, s.size, s.seeders != null ? `${s.seeders} seeders` : null].filter(Boolean).join('  ·  '))),
-    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (s.friendly > 0 ? 'Ready · easy to play' : 'Ready') : 'Needs download'));
+    h('span', { class: `state${s.cached ? ' instant' : ''}` }, s.cached ? (DEVICE === 'ios' ? (s.friendly > 0 ? 'Ready · best for iPad' : 'Ready') : s.theater ? 'Ready · filmed in a cinema' : s.foreign ? 'Ready · not in English' : s.friendly > 0 ? 'Ready · easy to play' : 'Ready') : 'Needs download'));
   if (ready.length) {
-    body.push(h('p', { class: 'note' }, 'Ready streams are already on TorBox. The ones at the top are the easiest to play.'),
+    // No proper English copy yet (usually because it's still in theaters): say so up front.
+    if (DEVICE !== 'ios' && ready.some((s) => s.theater) && !ready.some((s) => !s.theater && !s.foreign)) {
+      body.push(h('p', { class: 'note warn' }, ready.every((s) => s.theater)
+        ? 'Every copy of this one was filmed with a camera in a cinema, so the picture and sound will be poor (it’s probably still in theaters). A proper copy usually turns up once it’s out to rent or stream.'
+        : 'There’s no proper English copy of this one yet: the copies are either filmed with a camera in a cinema (poor picture and sound) or dubbed into another language. It’s probably still in theaters; a proper copy usually turns up once it’s out to rent or stream.'));
+    }
+    body.push(h('p', { class: 'note' }, DEVICE === 'ios' ? 'Ready streams are already on TorBox. The ones at the top play best on an iPad.' : 'Ready streams are already on TorBox. The ones at the top are the easiest to play.'),
       h('div', { class: 'streams' }, ready.slice(0, 60).map(row)));
   } else if (streams.length) {
     body.push(h('p', { class: 'note' }, 'Nothing for this title is on TorBox yet, so these may not play.'));
@@ -525,6 +531,19 @@ function vlcSteps(copyBtn) {
     h('li', {}, 'Paste the link and click ', h('b', {}, ON_MAC ? 'Open' : 'Play'), '.')];
 }
 
+// A tiny VLC playlist (.xspf) holding the stream link: opening it starts the video in VLC, no pasting.
+// .xspf rather than .m3u because Macs open .m3u in the Music app.
+const vlcFileName = (title) => `${title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'video'}.xspf`;
+function saveVlcFile(title, url) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<playlist xmlns="http://xspf.org/ns/0/" version="1">\n  <trackList>\n    <track>\n      <location>${esc(url)}</location>\n      <title>${esc(title)}</title>\n    </track>\n  </trackList>\n</playlist>\n`;
+  const a = h('a', { href: URL.createObjectURL(new Blob([xml], { type: 'application/xspf+xml' })), download: vlcFileName(title) });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
 // Files Torrentio called ready that turned out to be still downloading on TorBox, and files this browser
 // couldn't play (this visit only).
 const notReadyUrls = new Set();
@@ -549,7 +568,7 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { 
       return;
     }
     check.className = 'note err';
-    check.replaceChildren('TorBox is still downloading this file, so it would only show a “downloading” message. ',
+    check.replaceChildren(DEVICE === 'ios' ? 'TorBox is still downloading this file, so VLC would only show a “downloading” message. ' : 'TorBox is still downloading this file, so it would only show a “downloading” message. ',
       next
         ? h('button', { class: 'btn small', onclick: () => play(meta, videoId, videoName, next, ready) }, 'Try the next ready stream')
         : 'Try again in a few minutes, or pick another stream.');
@@ -583,19 +602,20 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { 
   }, iconEl('play'), DEVICE === 'ios' ? 'Play here in the browser' : 'Play here');
   let actions;
   if (DEVICE === 'ios') {
-    playHere.style.gridColumn = '1 / -1';
     actions = [
       h('a', { class: 'btn primary big', href: playLinks.vlc(stream.url), onclick: remember }, iconEl('play'), 'Play in VLC'),
-      h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse'),
-      playHere];
+      h('a', { class: 'btn big', href: playLinks.infuse(stream.url), onclick: remember }, 'Play in Infuse')];
   } else if (DEVICE === 'android') {
     actions = [playHere, h('a', { class: 'btn big', href: playLinks.android(stream.url), onclick: remember }, 'Play in VLC')];
   } else {
-    // A computer's VLC has no link that opens it: copy the link and show where to paste it.
-    actions = [playHere, h('button', { class: 'btn big', onclick: () => { steps.open = true; copy(); } }, 'Open in VLC')];
+    // A computer's VLC has no link that opens it, so hand it a small playlist file to open instead.
+    actions = [playHere, h('button', { class: 'btn big', onclick: () => { remember(); saveVlcFile(title, stream.url); vlcHelp.hidden = false; } }, 'Open in VLC')];
   }
+  const vlcHelp = h('div', { class: 'vlc-help', hidden: true },
+    h('p', {}, h('b', {}, 'Now open the file that just downloaded'), ' (“', vlcFileName(title), '”). It starts the video in VLC.'),
+    h('p', { class: 'note' }, 'The first time, your computer may ask which app to use: pick ', h('b', {}, 'VLC'), ' and tick ', h('b', {}, 'Always'), '. After that, Open in VLC is one click and then open the download. Don’t have VLC? ', h('a', { class: 'link', href: GET_VLC.href, target: '_blank', rel: 'noopener' }, 'Get it free'), '.'));
   steps.append(
-    h('summary', {}, DEVICE === 'desktop' ? 'Play it in VLC instead' : 'Play button not working? Paste the link instead'),
+    h('summary', {}, DEVICE === 'desktop' ? 'Or paste the link into VLC yourself' : 'Play button not working? Paste the link instead'),
     h('ol', { class: 'steps' }, vlcSteps(copyBtn)),
     status,
     linkBox);
@@ -615,6 +635,7 @@ function play(meta, videoId, videoName, stream, ready = [], autoplay = false, { 
     h('p', { class: 'sheet-file' }, h('b', {}, [stream.quality, stream.size].filter(Boolean).join(' · ') || 'Stream'), ' ', stream.title),
     check,
     h('div', { class: 'sheet-actions' }, actions),
+    DEVICE === 'desktop' ? vlcHelp : null,
     h('p', { class: 'note' }, DEVICE === 'ios'
       ? 'Not playing after a minute? Come back and pick another Ready stream, ideally an MP4 or x264 one.'
       : 'No picture or no sound? Pick another Ready stream (the “easy to play” ones work best), or use VLC.'),
@@ -831,18 +852,18 @@ async function renderSettings() {
     h('h1', {}, 'Settings'),
     h('div', { class: 'field' },
       h('label', { for: 'torrentio-link' }, 'Torrentio link'),
-      h('p', {}, 'Paste the Torrentio link you were sent. It connects this page to TorBox and is kept only in this browser.'),
+      h('p', {}, 'Paste the Torrentio link you were sent. It connects this page to TorBox and is kept only in ' + (DEVICE === 'ios' ? 'Safari on this iPad.' : 'this browser.')),
       input,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: save }, 'Save and test'), note)),
     h('div', { class: 'field' },
       h('label', { for: 'relay-link' }, 'Music & Audiobooks link'),
-      h('p', {}, 'Paste the music library link you were sent. It lets this page list the music and audiobooks in TorBox. Kept only in this browser.'),
+      h('p', {}, 'Paste the music library link you were sent. It lets this page list the music and audiobooks in TorBox. Kept only in ' + (DEVICE === 'ios' ? 'Safari on this iPad.' : 'this browser.')),
       relayInput,
       h('div', { class: 'inline' }, h('button', { class: 'btn primary small', onclick: saveRelay }, 'Save and test'), relayNote)),
     h('div', { class: 'field' },
       h('label', {}, 'Player'),
       h('p', {}, DEVICE === 'ios'
-        ? 'Videos play in VLC, a free app (or Infuse). Some also play right here in the browser.'
+        ? 'Videos play in VLC, a free app.'
         : 'Videos play right here in the browser. For files whose sound or picture won’t play, use VLC, a free app.'),
       h('a', { class: 'link', href: GET_VLC.href, target: '_blank', rel: 'noopener' }, GET_VLC.label)),
     h('div', { class: 'field' },

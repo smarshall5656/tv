@@ -72,6 +72,22 @@ function easyToPlay(name, bytes) {
   return score;
 }
 
+// Recorded in a cinema (CAM, TeleSync, TeleCine): poor picture and sound. Torrentio names them so;
+// the file name says so too. These are all there is while a movie is still in theaters.
+const THEATER = /\b(hd-?)?cam(-?rip)?\b|\btele-?sync\b|\b(hd-?)?ts(-?rip)?\b|\btele-?cine\b|\bhd-?tc\b|\bscr(eener)?\b|\bmd\b/i;
+function theaterRecording(streamName, fileName) {
+  return /\b(cam|telesync|telecine|scr)\b/i.test(streamName) || THEATER.test(fileName.replace(/[._]/g, ' '));
+}
+
+// Dubbed into another language only: Torrentio lists the audio languages as flags; no English flag (or a
+// Cyrillic-only name with no flags) means no English sound. Dual/multi-audio copies usually keep English.
+function notEnglish(details, fileName) {
+  if (/dual audio|multi audio/i.test(details) || /\b(multi|dual)/i.test(fileName)) return false; // usually keeps the English track
+  const flags = details.match(/[\u{1F1E6}-\u{1F1FF}]{2}/gu) || [];
+  if (flags.length) return !flags.some((f) => f === '🇬🇧' || f === '🇺🇸');
+  return /[Ѐ-ӿ]/.test(fileName) && !/\beng|multi/i.test(fileName);
+}
+
 async function listStreams(type, id) {
   const base = torrentioBase(settings.get('torrentio'));
   if (!base) return { streams: [], errors: [], hasSources: false };
@@ -94,6 +110,8 @@ async function listStreams(type, id) {
       // Torrentio starts the name with [TB+] when the file is already on TorBox, [TB download] when not.
       cached: /^\[TB\+\]/.test(s.name || ''),
       quality: quality(`${s.name} ${fileName}`),
+      theater: theaterRecording(String(s.name || ''), fileName),
+      foreign: notEnglish(lines.slice(1).join(' '), fileName),
       title: fileName,
       source: (lines.find((l) => l.includes('⚙️')) || '').replace(/.*⚙️\s*/, '') || 'Torrentio',
       size,
@@ -104,7 +122,7 @@ async function listStreams(type, id) {
     };
   });
   const rank = { '1080p': 4, '720p': 3, '4K': 2, '480p': 1, '': 0 };
-  streams.sort((a, b) => b.cached - a.cached || b.friendly - a.friendly || rank[b.quality] - rank[a.quality] || (b.seeders || 0) - (a.seeders || 0));
+  streams.sort((a, b) => b.cached - a.cached || (PLAYS_IN_VLC ? 0 : (a.theater * 2 + a.foreign) - (b.theater * 2 + b.foreign)) || b.friendly - a.friendly || rank[b.quality] - rank[a.quality] || (b.seeders || 0) - (a.seeders || 0));
   return { streams, errors: [], hasSources: true };
 }
 
