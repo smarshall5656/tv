@@ -3,10 +3,10 @@
 /* exported Subtitles */
 const Subtitles = (() => {
   const SOURCE = 'https://opensubtitles-v3.strem.io/subtitles';
-  const PREF = 'tbs.subtitles'; // 'on' or 'off', remembered for the next video
+  const PREF = 'tbs.subtitles'; // 'on' (the default) or 'off', remembered for the next video
   const cache = new Map();
 
-  const pref = () => { try { return localStorage.getItem(PREF) === 'on'; } catch { return false; } };
+  const pref = () => { try { return localStorage.getItem(PREF) !== 'off'; } catch { return true; } };
   const setPref = (on) => { try { localStorage.setItem(PREF, on ? 'on' : 'off'); } catch { /* storage unavailable */ } };
 
   // Words in a release name, for matching a subtitle to the video file (same release, same timing).
